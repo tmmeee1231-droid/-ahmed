@@ -257,7 +257,21 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
       () async {
         final ibs = await checkAndUpdateIgnoreBatteryStatus();
         final sob = await checkAndUpdateStartOnBoot();
-        if (ibs || sob) {
+
+        // Refresh special permission state after returning from Android
+        // Settings. Never assume a grant: read the current OS state.
+        final overlayGranted =
+            await AndroidPermissionManager.check(kSystemAlertWindow);
+        final floatingWindowDisabled =
+            bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == "Y" ||
+                !overlayGranted;
+        final floatingChanged =
+            floatingWindowDisabled != _floatingWindowDisabled;
+        if (floatingChanged) {
+          _floatingWindowDisabled = floatingWindowDisabled;
+        }
+
+        if (mounted && (ibs || sob || floatingChanged)) {
           setState(() {});
         }
       }();
