@@ -1533,39 +1533,57 @@ class AndroidPermissionManager {
 
   /// We use XXPermissions to request permissions,
   /// for supported types, see https://github.com/getActivity/XXPermissions/blob/e46caea32a64ad7819df62d448fb1c825481cd28/library/src/main/java/com/hjq/permissions/Permission.java
-  static Future<bool> request(String type) {
+  static Future<bool> request(String type) async {
     if (isDesktop || isWeb) {
-      return Future.value(true);
+      return true;
     }
 
-    gFFI.invokeMethod("request_permission", type);
+    // Do not show Android's permission dialog again when the OS has
+    // already granted this permission. Runtime grants survive app sessions.
+    if (await check(type)) {
+      return true;
+    }
 
-    // clear last task
+    // Finish any previous request before starting another one.
     if (_completer?.isCompleted == false) {
-      _completer?.complete(false);
+      _completer!.complete(false);
     }
     _timer?.cancel();
 
     _current = type;
-    _completer = Completer<bool>();
+    final completer = Completer<bool>();
+    _completer = completer;
 
     _timer = Timer(Duration(seconds: 120), () {
-      if (_completer == null) return;
-      if (!_completer!.isCompleted) {
-        _completer!.complete(false);
+      if (!completer.isCompleted) {
+        completer.complete(false);
       }
-      _completer = null;
-      _current = "";
+      if (identical(_completer, completer)) {
+        _completer = null;
+        _current = "";
+        _timer = null;
+      }
     });
-    return _completer!.future;
+
+    // Install the completer before invoking native code so a fast Android
+    // callback cannot arrive before Flutter starts listening for the result.
+    try {
+      await gFFI.invokeMethod("request_permission", type);
+    } catch (_) {
+      complete(type, false);
+    }
+    return completer.future;
   }
 
   static complete(String type, bool res) {
-    if (type != _current) {
-      res = false;
-    }
+    if (type != _current) return;
+    final completer = _completer;
     _timer?.cancel();
-    _completer?.complete(res);
+    _timer = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(res);
+    }
+    _completer = null;
     _current = "";
   }
 }
