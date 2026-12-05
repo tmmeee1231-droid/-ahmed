@@ -80,16 +80,17 @@ fun isSupportVoiceCall(): Boolean {
 }
 
 fun requestPermission(context: Context, type: String) {
+    // Android owns the permission grant. Always report the final state,
+    // including denial, so Flutter never waits for the permission timeout.
     XXPermissions.with(context)
         .permission(type)
-        .request { _, all ->
-            if (all) {
-                Handler(Looper.getMainLooper()).post {
-                    MainActivity.flutterMethodChannel?.invokeMethod(
-                        "on_android_permission_result",
-                        mapOf("type" to type, "result" to all)
-                    )
-                }
+        .request { _, _ ->
+            val granted = XXPermissions.isGranted(context, type)
+            Handler(Looper.getMainLooper()).post {
+                MainActivity.flutterMethodChannel?.invokeMethod(
+                    "on_android_permission_result",
+                    mapOf("type" to type, "result" to granted)
+                )
             }
         }
 }
