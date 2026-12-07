@@ -108,18 +108,35 @@ const server = http.createServer(async (req, res) => {
         const batchMessages = hasImages
           ? [...baseMessages, { role: 'user', content: [...textParts, ...batch] }]
           : messages;
-        const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-          body: JSON.stringify({
-            model: hasImages ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
-            messages: batchMessages,
-            temperature: 0.7,
-            max_completion_tokens: 1024
-          }),
-          signal: AbortSignal.timeout(180000)
-        });
-        const resultText = await upstream.text();
+        let upstream;
+        let resultText = '';
+        for (let attempt = 0; attempt < 4; attempt++) {
+          upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+            body: JSON.stringify({
+              model: hasImages ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
+              messages: batchMessages,
+              temperature: 0.7,
+              max_completion_tokens: 1024
+            }),
+            signal: AbortSignal.timeout(180000)
+          });
+          resultText = await upstream.text();
+          if (upstream.ok) break;
+          let retryPayload = {};
+          try { retryPayload = JSON.parse(resultText); } catch {}
+          const providerCode = String(retryPayload.error?.code || retryPayload.error?.type || '').toLowerCase();
+          const providerMessage = String(retryPayload.error?.message || retryPayload.message || '').toLowerCase();
+          const permanentQuota = /insufficient_quota|billing|daily.?limit|quota.?exceeded/.test(providerCode + ' ' + providerMessage);
+          const canRetry = (upstream.status === 429 || upstream.status >= 500) && !permanentQuota && attempt < 3;
+          if (!canRetry) break;
+          const retryHeader = Number(upstream.headers.get('retry-after'));
+          const waitMs = Number.isFinite(retryHeader) && retryHeader > 0
+            ? Math.min(30000, retryHeader * 1000)
+            : [2500, 6000, 12000][attempt];
+          await new Promise(resolve => setTimeout(resolve, waitMs));
+        }
         if (!upstream.ok) {
           let providerError = {};
           try { providerError = JSON.parse(resultText); } catch {}
@@ -131,7 +148,11 @@ const server = http.createServer(async (req, res) => {
               : 'تعذر على مزوّد الذكاء الاصطناعي معالجة الطلب: ' + String(detail).slice(0, 220);
           return json(res, upstream.status, {
             error: String(providerError.error?.code || providerError.error?.type || 'provider_error'),
-            message
+            message,
+            retryable: upstream.status === 429 || upstream.status >= 500,
+            partialAnswers: answers,
+            completedImages: answers.length,
+            totalImages: imageCount
           });
         }
         let result;
@@ -139,6 +160,9 @@ const server = http.createServer(async (req, res) => {
         const answer = result.choices?.[0]?.message?.content?.trim();
         if (!answer) return json(res, 502, { error: 'empty_provider_response', message: 'النموذج لم يرجع نتيجة للصور.' });
         answers.push(answer);
+        if (hasImages && i < batches.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 900));
+        }
       }
       if (!hasImages) {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
