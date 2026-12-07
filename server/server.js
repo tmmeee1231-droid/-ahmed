@@ -29,7 +29,7 @@ function applyCors(req, res) {
   }
 }
 
-async function readJson(req, maxBytes = 9 * 1024 * 1024) {
+async function readJson(req, maxBytes = 24 * 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
@@ -75,6 +75,7 @@ const server = http.createServer(async (req, res) => {
       const systemText = payload.systemInstruction?.parts?.map(part => part.text || '').join('\n').trim();
       if (systemText) messages.push({ role: 'system', content: systemText });
       let hasImages = false;
+      let imageCount = 0;
       for (const item of payload.contents.slice(-20)) {
         const role = item.role === 'model' ? 'assistant' : 'user';
         const parts = Array.isArray(item.parts) ? item.parts : [];
@@ -90,33 +91,55 @@ const server = http.createServer(async (req, res) => {
             }
             if (data.length > 8 * 1024 * 1024) return json(res, 413, { error: 'image_too_large', message: 'حجم الصورة كبير. قلل حجمها وحاول مرة أخرى.' });
             hasImages = true;
+            imageCount++;
             content.push({ type: 'image_url', image_url: { url: 'data:' + mimeType + ';base64,' + data } });
           }
         }
         if (content.length) messages.push({ role, content: content.length === 1 && content[0].type === 'text' ? content[0].text : content });
       }
-      const lastUser = [...messages].reverse().find(message => message.role === 'user');
-      if (lastUser && Array.isArray(lastUser.content) && lastUser.content.filter(part => part.type === 'image_url').length > 3) {
-        return json(res, 400, { error: 'too_many_images', message: 'يمكن تحليل 3 صور كحد أقصى في الرسالة الواحدة.' });
-      }
+      if (imageCount > 25) return json(res, 400, { error: 'too_many_images', message: 'الحد الأقصى 25 صورة في الرسالة الواحدة.' });
 
-      const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
-        body: JSON.stringify({
-          model: hasImages ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
-          messages,
-          temperature: 0.7,
-          max_completion_tokens: 1024
-        }),
-        signal: AbortSignal.timeout(60000)
-      });
-      const result = await upstream.text();
-      res.writeHead(upstream.status, {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store'
-      });
-      return res.end(result);
+      const imageParts = hasImages ? (messages.findLast(message => message.role === 'user')?.content || []).filter(part => part.type === 'image_url') : [];
+      const baseMessages = hasImages ? messages.slice(0, -1) : messages;
+      const lastUser = hasImages ? messages[messages.length - 1] : null;
+      const textParts = hasImages && Array.isArray(lastUser.content) ? lastUser.content.filter(part => part.type === 'text') : [];
+      const batches = hasImages ? Array.from({ length: Math.ceil(imageParts.length / 3) }, (_, i) => imageParts.slice(i * 3, i * 3 + 3)) : [null];
+      const answers = [];
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i];
+        const batchMessages = hasImages
+          ? [...baseMessages, { role: 'user', content: [...textParts, ...batch] }]
+          : messages;
+        const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: hasImages ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
+            messages: batchMessages,
+            temperature: 0.7,
+            max_completion_tokens: 1024
+          }),
+          signal: AbortSignal.timeout(120000)
+        });
+        const resultText = await upstream.text();
+        if (!upstream.ok) {
+          res.writeHead(upstream.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+          return res.end(resultText);
+        }
+        let result;
+        try { result = JSON.parse(resultText); } catch { return json(res, 502, { error: 'invalid_provider_response', message: 'رد النموذج غير مفهوم.' }); }
+        const answer = result.choices?.[0]?.message?.content?.trim();
+        if (!answer) return json(res, 502, { error: 'empty_provider_response', message: 'النموذج لم يرجع نتيجة للصور.' });
+        answers.push(answer);
+      }
+      if (!hasImages) {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: answers[0] } }] }));
+      }
+      const combined = 'تم تحليل ' + imageCount + ' صورة على ' + batches.length + ' دفعات.\n\n' +
+        answers.map((answer, i) => 'نتيجة الصور ' + (i * 3 + 1) + '–' + Math.min((i + 1) * 3, imageCount) + ':\n' + answer).join('\n\n');
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: combined } }] }));
     } catch (error) {
       return json(res, error.status || (error.name === 'TimeoutError' ? 504 : 500), {
         error: error.message || 'proxy_error',
