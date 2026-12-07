@@ -24,7 +24,7 @@ function applyCors(req, res) {
     res.setHeader('access-control-allow-origin', origin);
     res.setHeader('vary', 'Origin');
     res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
-    res.setHeader('access-control-allow-headers', 'Content-Type, x-vanta-key');
+    res.setHeader('access-control-allow-headers', 'Content-Type');
     res.setHeader('access-control-max-age', '86400');
   }
 }
@@ -60,31 +60,44 @@ const server = http.createServer(async (req, res) => {
     recent.push(now);
     requestCounts.set(ip, recent);
 
-    const apiKey = req.headers['x-vanta-key'];
-    if (typeof apiKey !== 'string' || apiKey.length < 20 || apiKey.length > 256) {
-      return json(res, 401, { error: 'missing_api_key', message: 'مفتاح Gemini غير موجود أو غير صالح.' });
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      return json(res, 503, { error: 'provider_not_configured', message: 'الخادم لم يتم ربطه بمفتاح Groq بعد.' });
     }
 
     try {
       const payload = await readJson(req);
-      const model = typeof payload.model === 'string' ? payload.model : 'gemini-3.8-flash';
-      if (!/^gemini-[a-zA-Z0-9.-]+$/.test(model) || !Array.isArray(payload.contents)) {
-        return json(res, 400, { error: 'invalid_request', message: 'بيانات الطلب غير صحيحة.' });
+      if (!Array.isArray(payload.contents)) {
+        return json(res, 400, { error: 'invalid_request', message: 'بيانات المحادثة غير صحيحة.' });
       }
 
-      const upstream = await fetch(
-        'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify({
-            systemInstruction: payload.systemInstruction,
-            contents: payload.contents,
-            generationConfig: payload.generationConfig || { maxOutputTokens: 1024 }
-          }),
-          signal: AbortSignal.timeout(60000)
+      const messages = [];
+      const systemText = payload.systemInstruction?.parts?.map(part => part.text || '').join('\n').trim();
+      if (systemText) messages.push({ role: 'system', content: systemText });
+
+      for (const item of payload.contents.slice(-20)) {
+        const role = item.role === 'model' ? 'assistant' : 'user';
+        const parts = Array.isArray(item.parts) ? item.parts : [];
+        const textParts = parts.filter(part => typeof part.text === 'string').map(part => part.text);
+        const imageParts = parts.filter(part => part.inlineData || part.inline_data);
+        if (imageParts.length) {
+          return json(res, 400, { error: 'vision_not_available_on_free_model', message: 'تحليل الصور غير متاح في النموذج المجاني الحالي. ابعتي سؤالك كنص أو نضيف نموذج رؤية إذا توفر مجانيًا.' });
         }
-      );
+        const content = textParts.join('\n').trim();
+        if (content) messages.push({ role, content });
+      }
+
+      const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages,
+          temperature: 0.7,
+          max_completion_tokens: 1024
+        }),
+        signal: AbortSignal.timeout(60000)
+      });
       const result = await upstream.text();
       res.writeHead(upstream.status, {
         'content-type': 'application/json; charset=utf-8',
