@@ -74,24 +74,37 @@ const server = http.createServer(async (req, res) => {
       const messages = [];
       const systemText = payload.systemInstruction?.parts?.map(part => part.text || '').join('\n').trim();
       if (systemText) messages.push({ role: 'system', content: systemText });
-
+      let hasImages = false;
       for (const item of payload.contents.slice(-20)) {
         const role = item.role === 'model' ? 'assistant' : 'user';
         const parts = Array.isArray(item.parts) ? item.parts : [];
-        const textParts = parts.filter(part => typeof part.text === 'string').map(part => part.text);
-        const imageParts = parts.filter(part => part.inlineData || part.inline_data);
-        if (imageParts.length) {
-          return json(res, 400, { error: 'vision_not_available_on_free_model', message: 'تحليل الصور غير متاح في النموذج المجاني الحالي. ابعتي سؤالك كنص أو نضيف نموذج رؤية إذا توفر مجانيًا.' });
+        const content = [];
+        for (const part of parts) {
+          if (typeof part.text === 'string' && part.text.trim()) content.push({ type: 'text', text: part.text });
+          const imageData = part.inlineData || part.inline_data;
+          if (imageData) {
+            const mimeType = imageData.mimeType || imageData.mime_type || 'image/jpeg';
+            const data = imageData.data;
+            if (!/^image\/(jpeg|png|webp|gif)$/.test(mimeType) || typeof data !== 'string') {
+              return json(res, 400, { error: 'invalid_image', message: 'صيغة الصورة غير مدعومة.' });
+            }
+            if (data.length > 8 * 1024 * 1024) return json(res, 413, { error: 'image_too_large', message: 'حجم الصورة كبير. قلل حجمها وحاول مرة أخرى.' });
+            hasImages = true;
+            content.push({ type: 'image_url', image_url: { url: 'data:' + mimeType + ';base64,' + data } });
+          }
         }
-        const content = textParts.join('\n').trim();
-        if (content) messages.push({ role, content });
+        if (content.length) messages.push({ role, content: content.length === 1 && content[0].type === 'text' ? content[0].text : content });
+      }
+      const lastUser = [...messages].reverse().find(message => message.role === 'user');
+      if (lastUser && Array.isArray(lastUser.content) && lastUser.content.filter(part => part.type === 'image_url').length > 3) {
+        return json(res, 400, { error: 'too_many_images', message: 'يمكن تحليل 3 صور كحد أقصى في الرسالة الواحدة.' });
       }
 
       const upstream = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
         body: JSON.stringify({
-          model: 'openai/gpt-oss-120b',
+          model: hasImages ? 'qwen/qwen3.8-27b' : 'openai/gpt-oss-120b',
           messages,
           temperature: 0.7,
           max_completion_tokens: 1024
