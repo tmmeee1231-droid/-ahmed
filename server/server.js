@@ -15,7 +15,13 @@ function json(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-const ALLOWED_ORIGINS = new Set(['https://tmmeee1231-droid.github.io']);
+const ALLOWED_ORIGINS = new Set([
+  'https://tmmeee1231-droid.github.io',
+  // Capacitor Android WebView origins used by the installed MANW app.
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost'
+]);
 const requestCounts = new Map();
 
 function applyCors(req, res) {
