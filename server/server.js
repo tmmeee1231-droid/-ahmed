@@ -56,7 +56,7 @@ const server = http.createServer(async (req, res) => {
     const now = Date.now();
     const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
     const recent = (requestCounts.get(ip) || []).filter(t => now - t < 60000);
-    if (recent.length >= 30) return json(res, 429, { error: 'rate_limit_exceeded', message: 'حاول مرة أخرى بعد دقيقة.' });
+    if (recent.length >= 120) return json(res, 429, { error: 'rate_limit_exceeded', message: 'حاول مرة أخرى بعد دقيقة.' });
     recent.push(now);
     requestCounts.set(ip, recent);
 
@@ -117,7 +117,7 @@ const server = http.createServer(async (req, res) => {
             temperature: 0.7,
             max_completion_tokens: 1024
           }),
-          signal: AbortSignal.timeout(120000)
+          signal: AbortSignal.timeout(180000)
         });
         const resultText = await upstream.text();
         if (!upstream.ok) {
