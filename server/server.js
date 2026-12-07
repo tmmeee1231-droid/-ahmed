@@ -162,7 +162,7 @@ const server = http.createServer(async (req, res) => {
               'X-Title': 'MANW Assistant'
             },
             body: JSON.stringify({
-              model: 'openrouter/auto',
+              model: 'openrouter/free',
               messages: batchMessages,
               temperature: 0.7,
               max_tokens: 1024
