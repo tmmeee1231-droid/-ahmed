@@ -97,8 +97,6 @@ const server = http.createServer(async (req, res) => {
         }
         if (content.length) messages.push({ role, content: content.length === 1 && content[0].type === 'text' ? content[0].text : content });
       }
-      if (imageCount > 25) return json(res, 400, { error: 'too_many_images', message: 'الحد الأقصى 25 صورة في الرسالة الواحدة.' });
-
       const imageParts = hasImages ? (messages.findLast(message => message.role === 'user')?.content || []).filter(part => part.type === 'image_url') : [];
       const baseMessages = hasImages ? messages.slice(0, -1) : messages;
       const lastUser = hasImages ? messages[messages.length - 1] : null;
