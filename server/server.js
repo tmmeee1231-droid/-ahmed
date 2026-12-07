@@ -123,8 +123,18 @@ const server = http.createServer(async (req, res) => {
         });
         const resultText = await upstream.text();
         if (!upstream.ok) {
-          res.writeHead(upstream.status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          return res.end(resultText);
+          let providerError = {};
+          try { providerError = JSON.parse(resultText); } catch {}
+          const detail = providerError.error?.message || providerError.message || providerError.error?.code || 'provider_request_failed';
+          const message = upstream.status === 429
+            ? 'وصل النموذج إلى حد الاستخدام المؤقت أو عليه ضغط. انتظر دقيقة ثم جرّب مرة أخرى.'
+            : upstream.status === 413
+              ? 'حجم الصور أو الطلب أكبر من الحد المسموح. قلّل عدد الصور وحاول مرة أخرى.'
+              : 'تعذر على مزوّد الذكاء الاصطناعي معالجة الطلب: ' + String(detail).slice(0, 220);
+          return json(res, upstream.status, {
+            error: String(providerError.error?.code || providerError.error?.type || 'provider_error'),
+            message
+          });
         }
         let result;
         try { result = JSON.parse(resultText); } catch { return json(res, 502, { error: 'invalid_provider_response', message: 'رد النموذج غير مفهوم.' }); }
