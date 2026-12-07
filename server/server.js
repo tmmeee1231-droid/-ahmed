@@ -149,6 +149,37 @@ const server = http.createServer(async (req, res) => {
             : [2500, 6000, 12000][attempt];
           await new Promise(resolve => setTimeout(resolve, waitMs));
         }
+        // If Groq is rate-limited or unavailable, try OpenRouter as a secondary provider.
+        if (!upstream.ok && process.env.OPENROUTER_API_KEY &&
+            (upstream.status === 429 || upstream.status >= 500)) {
+          const groqStatus = upstream.status;
+          const fallback = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + process.env.OPENROUTER_API_KEY,
+              'HTTP-Referer': 'https://tmmeee1231-droid.github.io/MANW/',
+              'X-Title': 'MANW Assistant'
+            },
+            body: JSON.stringify({
+              model: 'openrouter/auto',
+              messages: batchMessages,
+              temperature: 0.7,
+              max_tokens: 1024
+            }),
+            signal: AbortSignal.timeout(180000)
+          });
+          const fallbackText = await fallback.text();
+          if (fallback.ok) {
+            upstream = fallback;
+            resultText = fallbackText;
+          } else {
+            console.error('OpenRouter fallback failed:', fallback.status, fallbackText.slice(0, 500));
+            // Preserve the original Groq status for a useful client error.
+            upstream = { ...fallback, status: groqStatus, ok: false };
+            resultText = fallbackText;
+          }
+        }
         if (!upstream.ok) {
           let providerError = {};
           try { providerError = JSON.parse(resultText); } catch {}
