@@ -103,7 +103,7 @@ const server = http.createServer(async (req, res) => {
       const baseMessages = hasImages ? messages.slice(0, -1) : messages;
       const lastUser = hasImages ? messages[messages.length - 1] : null;
       const textParts = hasImages && Array.isArray(lastUser.content) ? lastUser.content.filter(part => part.type === 'text') : [];
-      const batches = hasImages ? Array.from({ length: Math.ceil(imageParts.length / 3) }, (_, i) => imageParts.slice(i * 3, i * 3 + 3)) : [null];
+      const batches = hasImages ? imageParts.map(image => [image]) : [null];
       const answers = [];
       for (let i = 0; i < batches.length; i++) {
         const batch = batches[i];
@@ -136,8 +136,8 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: answers[0] } }] }));
       }
-      const combined = 'تم تحليل ' + imageCount + ' صورة على ' + batches.length + ' دفعات.\n\n' +
-        answers.map((answer, i) => 'نتيجة الصور ' + (i * 3 + 1) + '–' + Math.min((i + 1) * 3, imageCount) + ':\n' + answer).join('\n\n');
+      const combined = 'تم تحليل ' + imageCount + ' صورة، كل صورة بشكل مستقل.\n\n' +
+        answers.map((answer, i) => 'نتيجة الصورة ' + (i + 1) + ':\n' + answer).join('\n\n');
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: combined } }] }));
     } catch (error) {
