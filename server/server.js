@@ -66,11 +66,6 @@ const server = http.createServer(async (req, res) => {
     recent.push(now);
     requestCounts.set(ip, recent);
 
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-      return json(res, 503, { error: 'provider_not_configured', message: 'الخادم لم يتم ربطه بمفتاح Groq بعد.' });
-    }
-
     try {
       const payload = await readJson(req);
       if (!Array.isArray(payload.contents)) {
@@ -103,6 +98,17 @@ const server = http.createServer(async (req, res) => {
         }
         if (content.length) messages.push({ role, content: content.length === 1 && content[0].type === 'text' ? content[0].text : content });
       }
+      // Keep vision traffic on its dedicated provider key so image batches
+      // do not consume the text-chat key's rate-limit bucket.
+      const apiKey = hasImages
+        ? (process.env.GROQ_VISION_API_KEY || process.env.GROQ_API_KEY)
+        : process.env.GROQ_API_KEY;
+      if (!apiKey) {
+        return json(res, 503, { error: 'provider_not_configured', message: hasImages
+          ? 'الخادم يحتاج مفتاح Groq Vision لتحليل الصور.'
+          : 'الخادم لم يتم ربطه بمفتاح Groq بعد.' });
+      }
+
       const imageParts = hasImages ? (messages.findLast(message => message.role === 'user')?.content || []).filter(part => part.type === 'image_url') : [];
       const baseMessages = hasImages ? messages.slice(0, -1) : messages;
       const lastUser = hasImages ? messages[messages.length - 1] : null;
